@@ -153,6 +153,7 @@ setTimeout(() => {
     cenarioMultiAparelho()
       .catch((e) => { harnessFail = 'cenário multi-aparelho: ' + (e && e.message || e); })
       .then(() => cenarioMeridiano().catch((e) => { harnessFail = 'cenário Meridiano: ' + (e && e.message || e); }))
+      .then(() => cenarioSwFetch().catch((e) => { harnessFail = 'cenário sw.js: ' + (e && e.message || e); }))
       .then(finish);
   }, 1300);
 }, 600);
@@ -2053,6 +2054,93 @@ async function cenarioMultiAparelho() {
     chk(B) === '["k1","k2","k3","k4","k9"]', 'B: ' + chk(B));
 
   A.dom.window.close(); B.dom.window.close(); C.dom.window.close();
+}
+
+/* ── sw.js de VERDADE num vm do Node (guia §8/r147) ──
+   `caches` e `fetch` falsos; o `fetch` do SW é disparado à mão. Duas regras:
+   (1) só resposta OK entra no cache — um 404/5xx passageiro depois de um bump
+       ficava gravado no lugar do app e era servido até o próximo bump;
+   (2) ignoreSearch — os atalhos do manifest abrem `?action=new`/`?view=today` e,
+       offline, davam "Offline" porque a busca no cache exigia a query igual.
+   O cache falso imita o Cache API: chave = URL completa; ignoreSearch tira a
+   query dos DOIS lados. Contra o sw.js da v2.15.1 este bloco fica vermelho. */
+async function cenarioSwFetch() {
+  const vm = require('vm');
+  const ORIGEM = 'https://magoc25.github.io';
+  const BASE = ORIGEM + '/calendario/';
+  const src = fs.readFileSync(arqRepo('sw.js'), 'utf8');
+  const semQuery = (u) => u.split('#')[0].split('?')[0];
+  const chaveDe = (r) => typeof r === 'string' ? new URL(r, BASE).href : r.url;
+  const lojas = new Map();
+  const achar = (m, req, o) => {
+    const k = chaveDe(req);
+    if (m.has(k)) return m.get(k).clone();
+    if (o && o.ignoreSearch) for (const [kk, v] of m) if (semQuery(kk) === semQuery(k)) return v.clone();
+    return undefined;
+  };
+  const caches = {
+    open: async (n) => { if (!lojas.has(n)) lojas.set(n, new Map()); const m = lojas.get(n);
+      return { put: async (req, resp) => { m.set(chaveDe(req), resp); }, match: async (req, o) => achar(m, req, o) }; },
+    match: async (req, o) => { for (const m of lojas.values()) { const r = achar(m, req, o); if (r) return r; } return undefined; },
+    keys: async () => [...lojas.keys()], delete: async (n) => lojas.delete(n)
+  };
+  let servidor = () => new Response('APP', { status: 200 });
+  let pedidosRede = 0;
+  const handlers = {};
+  const ctx = {
+    self: { addEventListener: (t, f) => { handlers[t] = f; }, location: { origin: ORIGEM }, skipWaiting() {} },
+    caches, clients: { claim: async () => {} },
+    fetch: async (req) => { pedidosRede++; return servidor(req); },
+    // console mudo: o checkAndFireAlerts do fetch tenta o IndexedDB (ausente no vm),
+    // falha e registra — ruído que não é veredito. Erro do handler vira harnessFail/✗.
+    Request, Response, URL, console: { log() {}, info() {}, warn() {}, error() {} },
+    setTimeout, clearTimeout, setInterval, clearInterval
+  };
+  vm.createContext(ctx);
+  try { vm.runInContext(src, ctx, { filename: 'sw.js' }); }
+  catch (e) { harnessFail = 'sw.js não carregou no vm: ' + e.message; return; }
+  if (typeof handlers.fetch !== 'function') { harnessFail = 'sw.js não registrou o handler de fetch'; return; }
+
+  const pedir = async (caminho) => {
+    const esperas = []; let resp;
+    const evt = { request: new Request(new URL(caminho, BASE).href),
+      respondWith: (p) => { resp = p; }, waitUntil: (p) => { esperas.push(p); } };
+    handlers.fetch(evt);
+    const r = resp ? await resp : null;
+    await Promise.all(esperas.map(p => Promise.resolve(p).catch(() => {})));
+    return r ? { status: r.status, corpo: await r.text() } : null;
+  };
+  const chavesHtml = () => [...lojas.values()].flatMap(m => [...m.keys()]).filter(k => k.includes('calendario-mgc.html'));
+
+  // (1) cache vazio (logo depois de um bump) e o servidor devolve 500
+  servidor = () => new Response('ERRO', { status: 500 });
+  const r500 = await pedir('calendario-mgc.html');
+  check('sw.js (r147): resposta 500 passa ao app, mas NÃO entra no cache',
+    r500 && r500.status === 500 && chavesHtml().length === 0,
+    JSON.stringify({ r500, chaves: chavesHtml() }));
+  // a próxima abertura com o servidor bom pega o app (o 500 não ficou preso)
+  servidor = () => new Response('APP', { status: 200 });
+  const rOk = await pedir('calendario-mgc.html?action=new');
+  check('sw.js (r147): depois do 500, a resposta boa chega e é gravada UMA vez, sem a query',
+    rOk && rOk.corpo === 'APP' && JSON.stringify(chavesHtml()) === JSON.stringify([BASE + 'calendario-mgc.html']),
+    JSON.stringify({ rOk, chaves: chavesHtml() }));
+
+  // (2) offline: os dois atalhos do manifest e a abertura normal saem do cache
+  servidor = () => { throw new TypeError('Failed to fetch'); };
+  const atalhos = ['calendario-mgc.html?action=new', 'calendario-mgc.html?view=today', 'calendario-mgc.html'];
+  const off = [];
+  for (const a of atalhos) off.push(await pedir(a));
+  check('sw.js (r147): offline, os atalhos ?action=new e ?view=today abrem o app do cache',
+    off.every(r => r && r.status === 200 && r.corpo === 'APP'), JSON.stringify(off));
+
+  // (3) o que não é do app não entra no cache, e outra origem nem passa pelo SW
+  servidor = () => new Response('{"n":1}', { status: 200 });
+  await pedir('stats.json');
+  const antes = pedidosRede;
+  const cruzado = await pedir('https://exemplo.supabase.co/rest/v1/cal_sync?id=eq.mgc');
+  check('sw.js: stats.json não é gravado e pedido a outra origem não passa pelo SW',
+    ![...lojas.values()].some(m => [...m.keys()].some(k => k.includes('stats.json'))) && cruzado === null && pedidosRede === antes,
+    JSON.stringify({ cruzado, lojas: [...lojas.values()].map(m => [...m.keys()]) }));
 }
 
 function finish() {

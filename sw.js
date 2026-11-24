@@ -1,12 +1,12 @@
 /* ═══════════════════════════════════════════════════════
-   Rumo (antes "Calendário MGC") — Service Worker v2.15.1
+   Rumo (antes "Calendário MGC") — Service Worker v2.15.2
    Responsável por:
    1. Cache offline (arquivos do app)
    2. Notificações de alertas em segundo plano
    3. Periodic Background Sync (Android Chrome)
 ═══════════════════════════════════════════════════════ */
 
-const CACHE_NAME = 'cal-mgc-v238';
+const CACHE_NAME = 'cal-mgc-v239';
 const DB_NAME = 'cal-mgc-sw';
 const DB_VERSION = 1;
 const STORE_ALERTS = 'pending_alerts';
@@ -49,18 +49,29 @@ self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   if (!event.request.url.startsWith(self.location.origin)) return;
 
+  // Cache-first DE PROPÓSITO (guia §8, r36c/r43: a atualização chega pelo
+  // CACHE_NAME + banner de SW em waiting; o network-first do template não vale aqui).
+  // Do r147 valem duas coisas:
+  //  • ignoreSearch — os atalhos do manifest abrem `calendario-mgc.html?action=new`
+  //    e `?view=today`; sem ele a busca no cache falhava e, offline, o atalho dava
+  //    "Offline". A cópia é gravada SEM a query, uma só por arquivo.
+  //  • só resposta OK entra no cache — um 404/5xx passageiro logo depois de um bump
+  //    ficaria gravado no lugar do app e seria servido até o próximo bump.
+  const url = event.request.url;
+  const cacheavel = url.includes('calendario-mgc.html') ||
+                    url.includes('manifest.json') ||
+                    url.includes('icon-');
   event.respondWith(
-    caches.match(event.request).then(cached => {
+    caches.match(event.request, { ignoreSearch: true }).then(cached => {
       return cached || fetch(event.request).then(response => {
-        if (event.request.url.includes('calendario-mgc.html') ||
-            event.request.url.includes('manifest.json') ||
-            event.request.url.includes('icon-')) {
+        if (cacheavel && response.ok) {
           const clone = response.clone();
+          const chave = url.split('#')[0].split('?')[0];
           // waitUntil: sem ele o SW podia ser encerrado antes do put concluir
-          event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone)));
+          event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(chave, clone)));
         }
         return response;
-      }).catch(() => cached || new Response('Offline', { status: 503 }));
+      }).catch(() => new Response('Offline', { status: 503 }));
     })
   );
 });

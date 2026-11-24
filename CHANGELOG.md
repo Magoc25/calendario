@@ -5,6 +5,24 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 
 ---
 
+## [2.15.2] — Novembro 2026
+
+### 🐛 Corrigido
+
+- **Atalhos do app instalado sem internet.** Os atalhos que aparecem ao pressionar o ícone do app (**Novo evento** e **Hoje**) mostravam só "Offline" quando o aparelho estava sem conexão. Agora abrem o app normalmente, como a abertura comum.
+- **Uma falha passageira do site não fica mais presa no app.** Se o site respondesse com erro logo depois de uma atualização, essa página de erro podia ser guardada no lugar do app e aparecer em toda abertura sem internet, até a atualização seguinte. Agora só uma resposta boa é guardada.
+
+### 🔧 Melhorado
+
+- **README: o que fazer quando o Supabase avisa que o banco passou do limite (500 MB no plano gratuito).** O calendário guarda uma linha só (menos de 1 MB); o estouro vem de agendamento (`pg_cron`) criado à parte, que guarda o registro de cada execução para sempre — mesmo falhando. Dois blocos de SQL: ver os agendamentos; remover o que não se usa e apagar o histórico acumulado. Nada do calendário é tocado.
+
+### 🔧 Interno
+
+- Smoke 263 → 267 ✓ · 0 ✗: o `sw.js` de verdade roda num `vm` do Node com cache e rede falsos — resposta de erro não entra no cache, a resposta boa é guardada uma vez só (sem a parte `?…` do endereço) e, offline, os dois atalhos e a abertura normal saem do cache. Contra o `sw.js` da v2.15.1: 3 ✗. Campanha de mutação: 3 de 3 confirmadas.
+- A suíte inteira passa com o relógio adiantado para 2027 e 2029 (nenhum teste depende da data de hoje).
+
+> ℹ️ **Nada a fazer no banco de dados** além do `app_config.version` de sempre.
+
 ## [2.15.1] — Outubro 2026
 
 ### 🔧 Meridiano: só Claro e Escuro
