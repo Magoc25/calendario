@@ -2053,6 +2053,74 @@ async function cenarioMultiAparelho() {
   check('check-in: sem carimbo dos dois lados (par na v2.13.1) a decisão é UNIÃO',
     chk(B) === '["k1","k2","k3","k4","k9"]', 'B: ' + chk(B));
 
+  /* ── r135b: a ORDEM também é dado ──
+     Antes a fusão era "ordem local + extras do remoto": arrastar itens de uma lista
+     (ou cards da aba Notas) num aparelho nunca chegava ao outro. Carimbo de ordem
+     gravado só quando a ordem RELATIVA muda; acrescentar não carimba — senão o item
+     novo do celular desfaria o arraste do PC (é o caso 3). */
+  ler(A, `AppState.lists.push({id:'lo1',title:'Ordem',createdAt:Date.now(),updatedAt:Date.now(),items:[{id:'o1',title:'1',done:false},{id:'o2',title:'2',done:false},{id:'o3',title:'3',done:false}]});saveLists()`);
+  await sincronizar(A); await sincronizar(B);
+  const itensDe = (ap) => ler(ap, `JSON.stringify(((AppState.lists||[]).find(l=>l.id==='lo1')||{items:[]}).items.map(i=>i.id))`);
+  check('ordem (r135b): a lista chegou a B na ordem de A (pré-condição)', itensDe(B) === '["o1","o2","o3"]', 'B: ' + itensDe(B));
+  ler(A, `_openListId='lo1';reorderListItems('o3','o1')`); // arrasta o3 para o topo, pelo caminho da UI
+  await sincronizar(A); await sincronizar(B);
+  check('ordem (r135b): itens arrastados em A chegam a B na ordem nova',
+    itensDe(A) === '["o3","o1","o2"]' && itensDe(B) === '["o3","o1","o2"]', 'A: ' + itensDe(A) + ' · B: ' + itensDe(B));
+  ler(B, `_openListId='lo1';reorderListItems('o2','o3')`);
+  await sincronizar(B); await sincronizar(A);
+  check('ordem (r135b): e o arraste de B volta para A',
+    itensDe(A) === '["o2","o3","o1"]' && itensDe(B) === '["o2","o3","o1"]', 'A: ' + itensDe(A) + ' · B: ' + itensDe(B));
+  ler(A, `_openListId='lo1';reorderListItems('o1','o2')`); // A: o1 para o topo
+  await sincronizar(A);
+  ler(B, `(function(){const l=AppState.lists.find(x=>x.id==='lo1');l.items.push({id:'o4',title:'4',done:false});l.updatedAt=Date.now();saveLists();})()`);
+  await sincronizar(B); await sincronizar(A);
+  check('ordem (r135b): item acrescentado em B (sem ter puxado) não desfaz o arraste de A — entra no fim',
+    itensDe(A) === '["o1","o2","o3","o4"]' && itensDe(B) === '["o1","o2","o3","o4"]', 'A: ' + itensDe(A) + ' · B: ' + itensDe(B));
+  check('ordem (r135b): empate sem carimbo decide igual nos dois sentidos (os aparelhos convergem)',
+    ler(A, `(function(){const a=[{id:'L',updatedAt:1,items:[{id:'x'},{id:'y'}]}],b=[{id:'L',updatedAt:1,items:[{id:'y'},{id:'x'}]}];
+      const f=(p,q)=>mergeListCollections(p,{},q,{}).lists[0].items.map(i=>i.id).join();return f(a,b)+'|'+f(b,a);})()`) === 'x,y|x,y',
+    ler(A, `(function(){const a=[{id:'L',updatedAt:1,items:[{id:'x'},{id:'y'}]}],b=[{id:'L',updatedAt:1,items:[{id:'y'},{id:'x'}]}];
+      const f=(p,q)=>mergeListCollections(p,{},q,{}).lists[0].items.map(i=>i.id).join();return f(a,b)+'|'+f(b,a);})()`));
+
+  /* O carimbo que vale viaja com a lista mesmo quando o OBJETO vencedor é o outro:
+     A arrastou em t9; B editou o título depois (updatedAt maior, carimbo velho t1);
+     C arrastou offline em t5. Sem levar o máximo, a lista fundida sai com o t1 de B
+     e o arraste ANTIGO de C desfaz o de A. (Gate r90b: a mutação que tira o máximo
+     ficava verde — nenhum caso tinha um 3º aparelho com arraste mais velho.) */
+  check('ordem (r135b): o carimbo mais novo viaja mesmo quando o objeto vencedor é o outro (3º aparelho com arraste antigo não vence)',
+    ler(A, `(function(){const it=ids=>ids.map(id=>({id}));
+      const doA=[{id:'L',title:'t',updatedAt:2,ordTs:9,items:it(['b','a','c'])}],
+            doB=[{id:'L',title:'T novo',updatedAt:8,ordTs:1,items:it(['a','b','c'])}],
+            doC=[{id:'L',title:'t',updatedAt:2,ordTs:5,items:it(['c','a','b'])}];
+      const AB=mergeListCollections(doB,{},doA,{}).lists,ABC=mergeListCollections(doC,{},AB,{}).lists[0];
+      return ABC.title+'|'+ABC.items.map(i=>i.id).join()+'|'+ABC.ordTs;})()`) === 'T novo|b,a,c|9',
+    ler(A, `(function(){const it=ids=>ids.map(id=>({id}));
+      const doA=[{id:'L',title:'t',updatedAt:2,ordTs:9,items:it(['b','a','c'])}],
+            doB=[{id:'L',title:'T novo',updatedAt:8,ordTs:1,items:it(['a','b','c'])}],
+            doC=[{id:'L',title:'t',updatedAt:2,ordTs:5,items:it(['c','a','b'])}];
+      const AB=mergeListCollections(doB,{},doA,{}).lists,ABC=mergeListCollections(doC,{},AB,{}).lists[0];
+      return ABC.title+'|'+ABC.items.map(i=>i.id).join()+'|'+ABC.ordTs;})()`));
+
+  // Notas avulsas: carimbo da COLEÇÃO; notas novas do outro lado entram no topo (unshift)
+  ler(A, `['n3','n2','n1'].forEach(id=>AppState.standaloneNotes.unshift({id,title:id,content:'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}));saveStandaloneNotes()`);
+  await sincronizar(A); await sincronizar(B);
+  const notasDe = (ap) => ler(ap, `JSON.stringify(AppState.standaloneNotes.map(n=>n.id).filter(id=>/^n[0-9B]$/.test(id)))`);
+  check('ordem (r135b): as notas chegaram a B na ordem de A (pré-condição)', notasDe(B) === '["n1","n2","n3"]', 'B: ' + notasDe(B));
+  // o mesmo splice do drop da aba Notas: n3 para o lugar de n1
+  ler(A, `(function(){const S=AppState.standaloneNotes,f=S.findIndex(n=>n.id==='n3'),t=S.findIndex(n=>n.id==='n1');const[d]=S.splice(f,1);S.splice(t,0,d);saveStandaloneNotes();})()`);
+  await sincronizar(A); await sincronizar(B);
+  check('ordem (r135b): cards arrastados na aba Notas de A chegam a B na ordem nova',
+    notasDe(A) === '["n3","n1","n2"]' && notasDe(B) === '["n3","n1","n2"]', 'A: ' + notasDe(A) + ' · B: ' + notasDe(B));
+  ler(A, `(function(){const S=AppState.standaloneNotes,f=S.findIndex(n=>n.id==='n2'),t=S.findIndex(n=>n.id==='n3');const[d]=S.splice(f,1);S.splice(t,0,d);saveStandaloneNotes();})()`);
+  await sincronizar(A);
+  ler(B, `AppState.standaloneNotes.unshift({id:'nB',title:'nB',content:'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});saveStandaloneNotes()`);
+  await sincronizar(B); await sincronizar(A);
+  check('ordem (r135b): nota nova de B (sem ter puxado) entra no topo sem desfazer o arraste de A',
+    notasDe(A) === '["nB","n2","n3","n1"]' && notasDe(B) === '["nB","n2","n3","n1"]', 'A: ' + notasDe(A) + ' · B: ' + notasDe(B));
+  check('ordem (r135b): a coluna das notas segue {v:2,notes,del} — o carimbo vai num campo que o cliente antigo ignora',
+    (() => { try { const p = JSON.parse(nuvem.row.standalone_notes); return Array.isArray(p.notes) && p.v === 2 && typeof p.del === 'object' && p.ord > 0; }
+      catch (e) { return false; } })() === true, String(nuvem.row && nuvem.row.standalone_notes).slice(0, 120));
+
   A.dom.window.close(); B.dom.window.close(); C.dom.window.close();
 }
 

@@ -8133,6 +8133,16 @@ if(!AppState.listsDel||typeof AppState.listsDel!=='object'||Array.isArray(AppSta
 try{AppState.listTemplates=JSON.parse(localStorage.getItem('cal_list_templates')||'[]');}catch(e){AppState.listTemplates=[];}
 if(!Array.isArray(AppState.listTemplates))AppState.listTemplates=[];
 function saveLists(){
+  // Carimbo de ordem dos itens (r135b), derivado do espelho: lugar ÚNICO que grava,
+  // vale para qualquer caminho que reordene. A fusão grava o espelho direto (sem
+  // passar aqui), então ordem que veio da nuvem não é recarimbada como nossa.
+  try{
+    const prev=JSON.parse(localStorage.getItem('cal_lists')||'[]'),porId={};
+    if(Array.isArray(prev))prev.forEach(l=>{if(l&&l.id)porId[l.id]=(l.items||[]).map(i=>i.id);});
+    const agora=Date.now();
+    AppState.lists.forEach(l=>{const a=porId[l.id];
+      if(a&&_ordemRelativaMudou(a,(l.items||[]).map(i=>i.id)))l.ordTs=agora;});
+  }catch(e){}
   localStorage.setItem('cal_lists',JSON.stringify(AppState.lists));
   localStorage.setItem('cal_lists_del',JSON.stringify(AppState.listsDel||{}));
   localStorage.setItem('cal_local_ts',new Date().toISOString());
@@ -8387,15 +8397,34 @@ function _pruneDel(del){            // descarta tombstones com +90 dias (não cr
   for(const id in del){if(del[id]>=cut)out[id]=del[id];}
   return out;
 }
-function _mergeListItems(localItems,remoteItems,del){
+/* ── A ORDEM também é dado (guia r135b) ──
+   Antes a fusão fazia "ordem local + extras do remoto": arrastar itens de uma lista
+   ou cards da aba Notas nunca chegava ao outro aparelho — cada um ficava com a sua
+   ordem para sempre. Agora cada coleção ordenável tem um CARIMBO DE ORDEM, gravado
+   só quando a ordem RELATIVA dos itens que já existiam muda (arrastar). Acrescentar
+   ou remover não carimba — senão um item novo no celular desfaria o arraste do PC.
+   Na fusão manda a sequência de carimbo mais novo; empate decide de forma
+   DETERMINÍSTICA (a sequência menor), e os dois aparelhos chegam ao mesmo lugar. */
+function _ordemRelativaMudou(antes,depois){
+  const a=new Set(antes),d=new Set(depois);
+  const x=antes.filter(id=>d.has(id)),y=depois.filter(id=>a.has(id));
+  return x.length!==y.length||x.some((id,i)=>id!==y[i]);
+}
+function _ordemQueManda(locIds,locTs,remIds,remTs){
+  locTs=+locTs||0;remTs=+remTs||0;
+  if(remTs!==locTs)return remTs>locTs?remIds:locIds;
+  return JSON.stringify(remIds)<JSON.stringify(locIds)?remIds:locIds;
+}
+function _mergeListItems(localItems,remoteItems,del,locOrd,remOrd){
   localItems=Array.isArray(localItems)?localItems:[];
   remoteItems=Array.isArray(remoteItems)?remoteItems:[];
   const byId=new Map();localItems.forEach(i=>byId.set(i.id,i));
-  const novos=[];
   remoteItems.forEach(r=>{const cur=byId.get(r.id);
-    if(!cur){byId.set(r.id,r);novos.push(r.id);}
+    if(!cur)byId.set(r.id,r);
     else if(_ut(r)>_ut(cur))byId.set(r.id,r);});
-  const ordem=[...localItems.map(i=>i.id),...novos],vis=new Set(),out=[];
+  const lIds=localItems.map(i=>i.id),rIds=remoteItems.map(i=>i.id);
+  const base=_ordemQueManda(lIds,locOrd,rIds,remOrd),outro=base===rIds?lIds:rIds;
+  const ordem=[...base,...outro],vis=new Set(),out=[]; // extras do outro lado no fim (item novo entra no fim)
   ordem.forEach(id=>{if(!vis.has(id)){vis.add(id);out.push(byId.get(id));}});
   return out.filter(it=>!(del[it.id]&&del[it.id]>=_ut(it))); // item com tombstone vigente fica de fora
 }
@@ -8416,7 +8445,11 @@ function mergeListCollections(localLists,localDel,remoteLists,remoteDel){
   ordem.forEach(id=>{if(!vis.has(id)){vis.add(id);merged.push(byId.get(id));}});
   merged=merged.map(l=>{
     const ll=localLists.find(x=>x.id===l.id),rr=remoteLists.find(x=>x.id===l.id);
-    return {...l,items:_mergeListItems(ll&&ll.items,rr&&rr.items,del)};
+    // O carimbo de ordem anda à parte do updatedAt: o outro aparelho pode ter
+    // mudado o título DEPOIS do arraste daqui — o título é dele, a ordem é nossa.
+    const lo=+(ll&&ll.ordTs)||0,ro=+(rr&&rr.ordTs)||0,out={...l,items:_mergeListItems(ll&&ll.items,rr&&rr.items,del,lo,ro)};
+    if(lo||ro)out.ordTs=Math.max(lo,ro);
+    return out;
   });
   merged=merged.filter(l=>!(del[l.id]&&del[l.id]>=_ut(l))); // lista com tombstone vigente fica de fora
   return {lists:merged,del:_pruneDel(del)};
@@ -8517,7 +8550,7 @@ function applyRemoteEventsMerge(row){
    blob velho "vencia" o push (Mac/Safari rodando v2.3.1 em cache, jul/2026).
    Conflito de mesmo id: vence o updatedAt mais recente; exclusão propaga por
    tombstone e só remove se for >= à última edição. ── */
-function mergeStandaloneNoteCollections(localNotes,localDel,remoteNotes,remoteDel){
+function mergeStandaloneNoteCollections(localNotes,localDel,remoteNotes,remoteDel,locOrd,remOrd){
   localNotes=Array.isArray(localNotes)?localNotes:[];
   remoteNotes=Array.isArray(remoteNotes)?remoteNotes:[];
   localDel=(localDel&&typeof localDel==='object')?localDel:{};
@@ -8525,30 +8558,35 @@ function mergeStandaloneNoteCollections(localNotes,localDel,remoteNotes,remoteDe
   const del={...localDel};
   for(const id in remoteDel){del[id]=Math.max(del[id]||0,remoteDel[id]||0);}
   const byId=new Map();localNotes.forEach(n=>byId.set(n.id,n));
-  const novas=[];
   remoteNotes.forEach(r=>{const cur=byId.get(r.id);
-    if(!cur){byId.set(r.id,r);novas.push(r.id);}
+    if(!cur)byId.set(r.id,r);
     else if(_ut(r)>_ut(cur))byId.set(r.id,r);});
-  const ordem=[...novas,...localNotes.map(n=>n.id)],vis=new Set(),merged=[]; // novas (do remoto) no topo, como o unshift
+  // Ordem (r135b): a sequência de carimbo mais novo manda; as notas que só o outro
+  // lado tem vão no TOPO, como o unshift de quem as criou.
+  const lIds=localNotes.map(n=>n.id),rIds=remoteNotes.map(n=>n.id);
+  const base=_ordemQueManda(lIds,locOrd,rIds,remOrd),outro=base===rIds?lIds:rIds,naBase=new Set(base);
+  const ordem=[...outro.filter(id=>!naBase.has(id)),...base],vis=new Set(),merged=[];
   ordem.forEach(id=>{if(!vis.has(id)){vis.add(id);merged.push(byId.get(id));}});
   const kept=merged.filter(n=>!(del[n.id]&&del[n.id]>=_ut(n)));
-  return {notes:kept,del:_pruneDel(del)};
+  return {notes:kept,del:_pruneDel(del),ord:Math.max(+locOrd||0,+remOrd||0)};
 }
 // Mescla notas avulsas de um registro remoto (formato novo {v:2,notes,del} ou array antigo).
 // Retorna true se o estado local mudou (o chamador decide se re-renderiza).
 function applyRemoteStandaloneNotesMerge(row){
   try{
     if(!row||!row.standalone_notes)return false;
-    let rn=[],rd={};
+    let rn=[],rd={},ro=0;
     const p=JSON.parse(row.standalone_notes);
     if(Array.isArray(p))rn=p;                                              // formato antigo: só o array
-    else if(p&&typeof p==='object'){rn=Array.isArray(p.notes)?p.notes:[];rd=(p.del&&typeof p.del==='object')?p.del:{};}
+    else if(p&&typeof p==='object'){rn=Array.isArray(p.notes)?p.notes:[];rd=(p.del&&typeof p.del==='object')?p.del:{};ro=+p.ord||0;}
     const _before=JSON.stringify(AppState.standaloneNotes);
-    const mg=mergeStandaloneNoteCollections(AppState.standaloneNotes,AppState.standaloneNotesDel,rn,rd);
+    const lo=+(localStorage.getItem('cal_standalone_notes_ord')||0)||0;
+    const mg=mergeStandaloneNoteCollections(AppState.standaloneNotes,AppState.standaloneNotesDel,rn,rd,lo,ro);
     AppState.standaloneNotes=mg.notes;AppState.standaloneNotesDel=mg.del;
     const _after=JSON.stringify(AppState.standaloneNotes);
     localStorage.setItem('cal_standalone_notes',_after);
     localStorage.setItem('cal_standalone_notes_del',JSON.stringify(AppState.standaloneNotesDel));
+    if(mg.ord)localStorage.setItem('cal_standalone_notes_ord',String(mg.ord));
     return _after!==_before;
   }catch(e){console.warn('[MGC] Falha ao mesclar notas avulsas remotas:',e);return false;}
 }
@@ -9333,6 +9371,9 @@ function saveStandaloneNotes(){
     AppState.standaloneNotesDel=AppState.standaloneNotesDel||{};
     if(Array.isArray(prev))prev.forEach(n=>{if(n&&n.id&&!cur.has(n.id))AppState.standaloneNotesDel[n.id]=now;});
     AppState.standaloneNotes.forEach(n=>{if(AppState.standaloneNotesDel[n.id]){n.updatedAt=now;delete AppState.standaloneNotesDel[n.id];}});
+    // Carimbo de ordem da coleção (r135b): só quando a ordem RELATIVA muda (arrastar).
+    if(Array.isArray(prev)&&_ordemRelativaMudou(prev.map(n=>n&&n.id),AppState.standaloneNotes.map(n=>n.id)))
+      localStorage.setItem('cal_standalone_notes_ord',String(now));
   }catch(e){}
   _persistStandaloneNotes();
 }
@@ -10095,7 +10136,7 @@ function getLocalPayload(){
     reviews: JSON.stringify(AppState.reviews),
     top3: JSON.stringify(AppState.top3Data),
     sync_meta: metaColecoes(), // {v:2, <coleção>:{ts,del}} — união das 7 acima
-    standalone_notes: JSON.stringify({v:2,notes:AppState.standaloneNotes,del:AppState.standaloneNotesDel||{}}), // v2: tombstones p/ merge por id
+    standalone_notes: JSON.stringify({v:2,notes:AppState.standaloneNotes,del:AppState.standaloneNotesDel||{},ord:+(localStorage.getItem('cal_standalone_notes_ord')||0)||0}), // v2: tombstones p/ merge por id; ord = carimbo de ordem (r135b — cliente antigo lê só notes/del)
     lists: JSON.stringify({v:2,lists:AppState.lists,del:AppState.listsDel||{}}), // v2: inclui tombstones p/ merge no sync
     list_templates: JSON.stringify({v:2,templates:AppState.listTemplates||[],del:AppState.listTemplatesDel||{}}), // v2: merge por id + tombstones (r66a); array cru anterior ainda é lido
     participant_groups: JSON.stringify({v:2,groups:AppState.participantGroups||[],del:AppState.participantGroupsDel||{}}), // v2: merge por id + tombstones (r12) — array cru da v2.10.0 ainda é lido
