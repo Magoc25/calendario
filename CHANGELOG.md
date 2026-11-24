@@ -5,6 +5,23 @@ Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 
 ---
 
+## [2.16.0] — Novembro 2026
+
+### 🐛 A ordem que você arrasta agora vale em todos os aparelhos
+
+Arrastar itens dentro de uma lista (aba **Listas**) ou cards na aba **Notas** mudava a ordem só no aparelho onde você arrastou; no outro, a ordem antiga ficava para sempre. Agora a ordem nova chega aos outros aparelhos na sincronização seguinte.
+
+- Um item ou uma nota criados no outro aparelho entram no lugar de sempre — item no fim da lista, nota no topo — sem desfazer o seu arraste.
+- Na primeira sincronização depois de atualizar, aparelhos que estavam com ordens diferentes passam a mostrar a mesma ordem: um deles pode mudar a ordem uma vez.
+- Enquanto um aparelho estiver na versão anterior, o que for arrastado **nele** continua só nele. Atualize os dois.
+
+### 🔧 Interno
+
+- Carimbo de ordem por coleção (guia r135b), gravado só quando a ordem dos itens que já existiam muda — arrastar; acrescentar ou remover não. Na fusão vale a ordem de carimbo mais novo; empate decide de forma igual nos dois aparelhos. Listas: o carimbo vai dentro de cada lista; notas: dentro da coluna `standalone_notes`, num campo que a versão anterior ignora.
+- Smoke 267 → 277 ✓ · 0 ✗; contra a v2.15.2: 8 ✗. Campanha de mutação: 9 de 9 confirmadas.
+
+> ℹ️ **Nada a fazer no banco de dados** além do `app_config.version` de sempre — nenhuma coluna nova.
+
 ## [2.15.2] — Novembro 2026
 
 ### 🐛 Corrigido
